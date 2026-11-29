@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller build output
+build/
+dist/
+*.spec
+
+# Kit runtime state
+*.log
+last-run.log
+move-windows-backups/
+
+# OS cruft
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Never commit secrets or captured user data
+*.key
+*.vault
+answers.env
