@@ -72,6 +72,7 @@ py -3 kit.py --help         :: command-line options
 ## Versions, backups and cleanup
 
 - New releases are copied to `~/Documents/move-windows-vX.Y`. Previous copies and zips are moved to `Desktop\\Old revisions` (never deleted).
+- Backup and restore have no per-file size cap; cache/junk excludes still apply, and the destination is not filled to the brim.
 - The welcome page has **Manage backups** (list, rename, delete with name and size confirmation) and **Cleanup**.
 - On exit the kit asks *Clean up temporary files now?* and notes *This will not delete any backup.* Cleanup only removes kit staging, partial archives, `.tmp` files and kit caches.
 

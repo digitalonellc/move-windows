@@ -18,7 +18,7 @@ tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
 - 0.2.0 wizard core: Welcome -> questions -> Summary (typed ERASE) -> Run
   (live log + progress) -> Done; background probes; threaded dry-run Job.
 - 0.3.0 backup.py + apps.py:
-  - Path/layout builders, BACKUP-DATE, robocopy arg builder, 500 MB single-file
+  - Path/layout builders, BACKUP-DATE, robocopy arg builder, no per-file size cap (cache/junk excludes only)
     skip, pure-Python simulate_copy (box) with real robocopy gated behind
     IS_WINDOWS.
   - winget export + Appx/ARP inventory parsing; unmatched-apps detection.

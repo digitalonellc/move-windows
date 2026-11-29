@@ -370,7 +370,8 @@ class Job:
         self.results = []
 
     def start(self):
-        threading.Thread(target=self._run, daemon=True).start()
+        # Not a daemon: closing the window must not kill an in-progress backup.
+        threading.Thread(target=self._run, daemon=False).start()
 
     def cancel(self):
         self.cancelled = True
@@ -402,7 +403,12 @@ class Job:
                 step_rc = 1
             self.on_prog((i + 1) / n, "", "", title)
             self.results.append((title, step_rc, int(time.time() - ts)))
-            if step_rc:
+            if step_rc in (23, 24):
+                self.log(f"WARNING: Step '{title}' finished with exit {step_rc} "
+                         f"(some files skipped). This is a warning, not a silent success.")
+                if not rc:
+                    rc = 0
+            elif step_rc:
                 rc = step_rc
                 break
         if self.logf:

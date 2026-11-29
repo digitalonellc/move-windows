@@ -17,10 +17,10 @@ disk being wiped). Layout:
 Rules
 -----
   - Copy with robocopy on Windows; on other platforms a pure-Python
-    simulate_copy() mirrors the same excludes and the 500 MB cap so the layout
-    and tests work on the box. Real robocopy is gated behind IS_WINDOWS.
-  - Do NOT copy any single file over 500 MB unless explicitly asked; skipped
-    files are logged.
+    simulate_copy() mirrors the same excludes so the layout and tests work
+    on the box. Real robocopy is gated behind IS_WINDOWS.
+  - There is no per-file size cap. Do not fill the destination disk; leave
+    comfortable free space.
   - Skip caches/junk and volatile system files.
 
 The pure builders (paths, layout, arg builder, simulate_copy, BACKUP-DATE) run
@@ -35,7 +35,7 @@ import time
 IS_WINDOWS = os.name == "nt"
 
 BACKUP_ROOT_NAME = "move-windows-backups"
-MAX_FILE_BYTES = 500 * 1024 * 1024  # 500 MB cap unless asked
+MAX_FILE_BYTES = 0  # no per-file size cap (0 = omit robocopy /MAX)
 
 DEFAULT_USER_FOLDERS = [
     "Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music",
@@ -121,7 +121,7 @@ def read_backup_date(root: str) -> str:
 def robocopy_args(src: str, dst: str, max_bytes: int = MAX_FILE_BYTES,
                   log_path: str = None, extra_exclude_dirs=None,
                   extra_exclude_files=None) -> list:
-    """Build a robocopy command line (Windows). /MAX enforces the size cap."""
+    """Build a robocopy command line (Windows). /MAX is omitted when max_bytes is 0."""
     args = [
         "robocopy", src, dst,
         "/E",            # include subdirs, even empty
@@ -160,8 +160,9 @@ def simulate_copy(src: str, dst: str, max_bytes: int = MAX_FILE_BYTES,
                   log=None) -> dict:
     """Pure-Python mirror of the robocopy behavior, for the box and tests.
 
-    Copies src -> dst preserving the tree, skipping excluded dirs/files and any
-    single file larger than max_bytes (logged). Returns
+    Copies src -> dst preserving the tree, skipping excluded dirs/files. If
+    max_bytes is > 0, single files larger than that are skipped and logged.
+    Returns
     {copied: [...], skipped_big: [...], skipped_excluded: [...]}.
     """
     log = log or (lambda s: None)
@@ -234,7 +235,7 @@ def run(dest: str, user: str, categories: list, passphrase: str,
         dry(f"backup.run dest={dest!r} user={user!r} categories={categories} "
             f"-> layout at {root}")
         # If a synthetic source tree is given, mirror it into user/ for a real
-        # (box-safe) demonstration of the copy + 500 MB cap.
+        # (box-safe) demonstration of the copy.
         if source_root and os.path.isdir(source_root):
             simulate_copy(source_root, paths["user"], log=dry)
         else:

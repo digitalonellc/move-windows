@@ -4,8 +4,8 @@
     python3 tests/run_tests.py
     # or: pytest tests/
 
-Covers the backup layout + BACKUP-DATE, the robocopy arg builder, the 500 MB
-single-file skip, winget/Appx parsing and unmatched detection. Nothing touches a
+Covers the backup layout + BACKUP-DATE, the robocopy arg builder, excludes,
+copy of large files (no per-file size cap), winget/Appx parsing and unmatched detection. Nothing touches a
 real Windows partition or USB.
 """
 
@@ -53,7 +53,7 @@ class RobocopyArgs(unittest.TestCase):
         self.assertEqual(args[0], "robocopy")
         self.assertIn("/E", args)
         self.assertIn("/XJ", args)
-        self.assertIn("/MAX:%d" % backup.MAX_FILE_BYTES, args)
+        self.assertFalse(any(str(a).startswith("/MAX:") for a in args))
         self.assertIn("/XD", args)
         self.assertIn("/XF", args)
         self.assertTrue(any(a.startswith("/LOG+:") for a in args))
@@ -61,8 +61,13 @@ class RobocopyArgs(unittest.TestCase):
         self.assertIn("Temp", args)
         self.assertIn("pagefile.sys", args)
 
-    def test_max_bytes_default_is_500mb(self):
-        self.assertEqual(backup.MAX_FILE_BYTES, 500 * 1024 * 1024)
+    def test_max_bytes_default_is_off(self):
+        self.assertEqual(backup.MAX_FILE_BYTES, 0)
+        args = backup.robocopy_args("C:\\src", "D:\\dst")
+        self.assertFalse(any(str(a).startswith("/MAX:") for a in args))
+        # An explicit cap is still honoured when requested.
+        args = backup.robocopy_args("C:\\src", "D:\\dst", max_bytes=500 * 1024 * 1024)
+        self.assertIn("/MAX:%d" % (500 * 1024 * 1024), args)
 
 
 class SimulateCopy(unittest.TestCase):
@@ -77,13 +82,13 @@ class SimulateCopy(unittest.TestCase):
             f.write("junk")          # excluded file
         with open(os.path.join(base, "Temp", "junk.txt"), "w") as f:
             f.write("junk")          # inside excluded dir
-        # a >500 MB file, sparse (no real disk use)
+        # a >500 MB file, sparse (no real disk use); must be copied
         big = os.path.join(base, "Documents", "huge.bin")
         with open(big, "wb") as f:
             f.truncate(600 * 1024 * 1024)
         return big
 
-    def test_copy_excludes_and_500mb_skip(self):
+    def test_copy_excludes_and_large_file_copied(self):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
             big = self._tree(src)
             logs = []
@@ -94,11 +99,12 @@ class SimulateCopy(unittest.TestCase):
             # excluded file + dir skipped
             self.assertFalse(os.path.isfile(os.path.join(dst, "Documents", "Thumbs.db")))
             self.assertFalse(os.path.isdir(os.path.join(dst, "Temp")))
-            # big file skipped and logged
-            self.assertFalse(os.path.isfile(os.path.join(dst, "Documents", "huge.bin")))
-            self.assertIn(big, [p for p, _ in res["skipped_big"]])
-            self.assertTrue(any("SKIP" in l for l in logs))
-            self.assertEqual(len(res["copied"]), 2)
+            # >500 MB file is copied; there is no per-file size cap
+            self.assertTrue(os.path.isfile(os.path.join(dst, "Documents", "huge.bin")))
+            self.assertEqual(os.path.getsize(os.path.join(dst, "Documents", "huge.bin")), 600 * 1024 * 1024)
+            self.assertEqual(res["skipped_big"], [])
+            self.assertFalse(any("SKIP" in l and "huge.bin" in l for l in logs))
+            self.assertGreaterEqual(len(res["copied"]), 3)
 
 
 class WingetParsing(unittest.TestCase):

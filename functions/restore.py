@@ -148,7 +148,7 @@ def restore_user_folders(src_root: str, user: str) -> None:
     src = os.path.join(src_root, "user")
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"restore.restore_user_folders {src!r} -> user profile "
-                   f"(robocopy missing/newer, 500 MB cap)")
+                   f"(robocopy missing/newer, no per-file size cap)")
     dst = os.environ.get("USERPROFILE", "")
     return backup_mod.copy_tree(src, dst)
 
