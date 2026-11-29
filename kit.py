@@ -744,7 +744,7 @@ def self_test(argv):
             "src": list_backups()[0][0],
             "passphrase": "test-pass",
             "iso": "/tmp/Win11_26H2_Pro.iso",
-            "usb": "E:\\",
+            "usb": os.path.join(DRY_OUT, "usb"),
             "user": "user",
             "host": hostname(),
             "password": "pw",

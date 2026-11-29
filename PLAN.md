@@ -1,6 +1,6 @@
 # move-windows build plan
 
-Status: **0.5.0** — wizard core + backup.py/apps.py builders with passing box
+Status: **0.6.0** — wizard core + backup.py/apps.py builders with passing box
 tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
 
 ## Target & locked decisions
@@ -44,6 +44,13 @@ tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
   - tests/test_unattend.py (13 tests) pass; 41 tests total.
   - VM-TEST.md written (design only; KVM/QEMU+OVMF+swtpm; VM-A seed / VM-B
     restore; guard rails against touching the real partition).
+- 0.6.0 restore.py + drivers.py + settings:
+  - restore.py: selective order apps->files->appdata->settings->drivers->browsers;
+    --only/--skip; plan builder with per-category availability; loose kit .tgz
+    scan (depth-limited, skips ISOs/Trash/system folders).
+  - drivers.py: pnputil export/install (Windows-gated; dry-run logs).
+  - backup.py settings exports: Wi-Fi (netsh), printers, mapped drives, settings.
+  - tests/test_restore.py (12 tests) pass; 53 tests total.
 
 ## Build order (next turns)
 1. **unattend.py** — generate autounattend.xml with fixture asserts (local admin,

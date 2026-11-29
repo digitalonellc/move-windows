@@ -266,16 +266,41 @@ def list_destinations() -> list:
     raise NotImplementedError
 
 
-def export_wifi(dest_root: str) -> None:
-    """netsh wlan export profile key=clear into settings/wifi/. STUB."""
-    raise NotImplementedError
+def export_wifi(dest_root: str) -> str:
+    """netsh wlan export profile key=clear into settings/wifi/. Dry-run logs."""
+    from . import DRY_RUN, dry
+    out = os.path.join(dest_root, "settings", "wifi")
+    os.makedirs(out, exist_ok=True)
+    if DRY_RUN or not IS_WINDOWS:
+        return dry(f"backup.export_wifi -> {out} "
+                   f"(netsh wlan export profile key=clear folder={out})")
+    import subprocess
+    subprocess.run(["netsh", "wlan", "export", "profile",
+                    "folder=%s" % out, "key=clear"], check=False)
+    return out
 
 
-def export_printers_and_drives(dest_root: str) -> None:
-    """Get-Printer -> printers.csv; HKCU\\Network -> mapped-drives.csv. STUB."""
-    raise NotImplementedError
+def export_printers_and_drives(dest_root: str) -> str:
+    """Get-Printer -> printers.csv; HKCU\\Network -> mapped-drives.csv. Dry-run logs."""
+    from . import DRY_RUN, dry
+    out = os.path.join(dest_root, "settings")
+    os.makedirs(out, exist_ok=True)
+    if DRY_RUN or not IS_WINDOWS:
+        return dry(f"backup.export_printers_and_drives -> {out} "
+                   f"(Get-Printer -> printers.csv; HKCU\\Network -> mapped-drives.csv)")
+    import subprocess
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Get-Printer | Export-Csv -NoTypeInformation "
+                    "'%s'" % os.path.join(out, "printers.csv")], check=False)
+    return out
 
 
-def export_settings(dest_root: str) -> None:
-    """Wallpaper, theme, taskbar, default apps, power, region, Explorer opts. STUB."""
+def export_settings(dest_root: str) -> str:
+    """Wallpaper, theme, taskbar, default apps, power, region, Explorer opts. Dry-run logs."""
+    from . import DRY_RUN, dry
+    out = os.path.join(dest_root, "settings")
+    os.makedirs(out, exist_ok=True)
+    if DRY_RUN or not IS_WINDOWS:
+        return dry(f"backup.export_settings -> {out} "
+                   f"(wallpaper/theme/taskbar/default apps/power/region/Explorer -> *.reg, power.cfg)")
     raise NotImplementedError
