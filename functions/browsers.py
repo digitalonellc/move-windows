@@ -114,6 +114,9 @@ def unvault_keys(vault_path: str, passphrase: str) -> dict:
 
 def backup_browser(browser: str, out_dir: str, passphrase: str) -> None:
     """Source side: close, capture+vault keys, copy the profile. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"browsers.backup_browser {browser!r} -> {out_dir!r} (close, capture+vault v10/v20 keys, copy profile)")
     raise NotImplementedError
 
 
@@ -144,4 +147,7 @@ def restore_firefox(src_firefox_dir: str) -> None:
 
 def restore_browser(browser: str, src_dir: str, passphrase: str, user: str) -> None:
     """Target side end-to-end: launch_once -> overwrite -> rewrap -> fix_acls. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"browsers.restore_browser {browser!r} from {src_dir!r} user={user!r} (launch_once->overwrite->rewrap->fix_acls)")
     raise NotImplementedError

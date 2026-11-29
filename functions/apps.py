@@ -29,6 +29,10 @@ Everything here is a stub; nothing runs yet.
 
 def export_winget(out_path: str) -> list:
     """winget export; return the list of unmatched app names. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        dry(f"apps.export_winget -> {out_path!r} (winget export + record unmatched)")
+        return []
     raise NotImplementedError
 
 
@@ -44,4 +48,7 @@ def write_unmatched(out_path: str, unmatched: list) -> None:
 
 def import_winget(json_path: str) -> None:
     """winget import, accepting agreements; skip already-installed. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"apps.import_winget {json_path!r} (winget import, skip installed)")
     raise NotImplementedError

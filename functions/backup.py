@@ -103,4 +103,7 @@ def write_backup_date(dest_root: str) -> None:
 def run(dest: str, user: str, categories: list, passphrase: str) -> None:
     """Full backup: folders -> appdata -> apps -> settings -> drivers ->
     browsers -> BACKUP-DATE. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"backup.run dest={dest!r} user={user!r} categories={categories} (robocopy folders+appdata, winget export, wifi/printers/drives, drivers, browsers, BACKUP-DATE)")
     raise NotImplementedError

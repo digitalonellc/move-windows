@@ -41,11 +41,17 @@ def build_autounattend(user: str, host: str, password_hash: str,
                        locale: str = "en-US", restore_cmd: str = "") -> str:
     """Return the autounattend.xml text (local admin, skip OOBE, drivers,
     FirstLogonCommands -> Restore shortcut). STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"unattend.build_autounattend user={user!r} host={host!r} locale={locale!r} (local admin, skip OOBE, generic Pro key, FirstLogonCommands->Restore shortcut)")
     raise NotImplementedError
 
 
 def write_ventoy_json(usb_root: str, iso_rel_path: str, xml_rel_path: str) -> None:
     """Write /ventoy/ventoy.json mapping the ISO to the answer file. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"unattend.write_ventoy_json usb={usb_root!r} iso={iso_rel_path!r} xml={xml_rel_path!r}")
     raise NotImplementedError
 
 

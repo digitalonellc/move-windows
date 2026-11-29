@@ -81,4 +81,7 @@ def restore_browsers(src_root: str, user: str, passphrase: str) -> None:
 
 def run(src: str, user: str, only: str, skip: str, passphrase: str) -> None:
     """Selective restore in the order above. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"restore.run src={src!r} user={user!r} only={only!r} skip={skip!r} (apps->files->appdata->settings->drivers->browsers)")
     raise NotImplementedError

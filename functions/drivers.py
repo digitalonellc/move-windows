@@ -17,9 +17,15 @@ Everything here is a stub; nothing runs yet.
 
 def export_drivers(dest_dir: str) -> None:
     """pnputil /export-driver * <dest_dir>. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"drivers.export_drivers -> {dest_dir!r} (pnputil /export-driver *)")
     raise NotImplementedError
 
 
 def install_drivers(src_dir: str) -> None:
     """pnputil /add-driver *.inf /subdirs /install for missing drivers. STUB."""
+    from . import DRY_RUN, dry
+    if DRY_RUN:
+        return dry(f"drivers.install_drivers {src_dir!r} (pnputil /add-driver *.inf /subdirs /install)")
     raise NotImplementedError
