@@ -184,13 +184,66 @@ def export_winget(out_path: str) -> list:
     return []
 
 
-def inventory_appx(out_path: str) -> None:
-    """Get-AppxPackage / Get-Package full inventory. DRY_RUN logs. STUB on Win."""
+def inventory_appx(out_path: str) -> list:
+    """Write Get-AppxPackage (+ Get-Package ARP) JSON inventory. Return the list.
+
+    DRY_RUN / off Windows: write a small valid sample. On Windows, run
+    PowerShell and persist whatever came back (empty list is still success).
+    """
     from . import DRY_RUN, dry
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     if DRY_RUN or not IS_WINDOWS:
-        return dry(f"apps.inventory_appx -> {out_path!r} "
-                   f"(Get-AppxPackage | ConvertTo-Json)")
-    raise NotImplementedError
+        sample = [{
+            "Name": "Microsoft.WindowsCalculator",
+            "PackageFamilyName": "Microsoft.WindowsCalculator_8wekyb3d8bbwe",
+            "Publisher": "CN=Microsoft Corporation",
+            "PackageFullName": "Microsoft.WindowsCalculator_11.0.0.0_x64__8wekyb3d8bbwe",
+        }]
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(sample, f, indent=2)
+        dry(f"apps.inventory_appx -> {out_path!r} (sample; real run uses Get-AppxPackage)")
+        return sample
+    import subprocess
+    ps = (
+        "Get-AppxPackage | Select-Object Name,PackageFamilyName,Publisher,"
+        "PackageFullName | ConvertTo-Json -Depth 3"
+    )
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                       capture_output=True, text=True, check=False)
+    raw = (r.stdout or "").strip() or "[]"
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        data = []
+    if isinstance(data, dict):
+        data = [data]
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    # ARP / Get-Package alongside, best-effort
+    arp_path = os.path.join(os.path.dirname(out_path) or ".", "arp-inventory.json")
+    ps2 = "Get-Package | Select-Object Name,ProviderName,Publisher | ConvertTo-Json -Depth 3"
+    r2 = subprocess.run(["powershell", "-NoProfile", "-Command", ps2],
+                        capture_output=True, text=True, check=False)
+    try:
+        arp = json.loads((r2.stdout or "").strip() or "[]")
+    except json.JSONDecodeError:
+        arp = []
+    if isinstance(arp, dict):
+        arp = [arp]
+    with open(arp_path, "w", encoding="utf-8") as f:
+        json.dump(arp, f, indent=2)
+    # unmatched vs a neighbouring winget.json when present
+    winget = os.path.join(os.path.dirname(out_path) or ".", "winget.json")
+    if os.path.isfile(winget):
+        try:
+            ids = parse_winget_export(winget)
+            unmatched = find_unmatched(ids, parse_appx_inventory(data),
+                                       parse_arp_inventory(arp))
+            write_unmatched(os.path.join(os.path.dirname(out_path), "unmatched.txt"),
+                            unmatched)
+        except Exception:
+            pass
+    return data
 
 
 def import_winget(json_path: str) -> None:

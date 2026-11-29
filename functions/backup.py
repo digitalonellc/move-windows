@@ -70,12 +70,17 @@ LAYOUT_SUBDIRS = [
 # Pure path / layout builders (platform independent)
 # --------------------------------------------------------------------------- #
 def hostname() -> str:
+    """Computer name used as the backup folder. Sanitized to a NetBIOS name."""
+    from .unattend import sanitize_computer_name
     if IS_WINDOWS:
-        return os.environ.get("COMPUTERNAME") or "PC"
-    try:
-        return os.uname().nodename
-    except AttributeError:
-        return "PC"
+        raw = os.environ.get("COMPUTERNAME") or "PC"
+    else:
+        try:
+            raw = os.uname().nodename
+        except AttributeError:
+            raw = "PC"
+    raw = (raw or "PC").split(".")[0]
+    return sanitize_computer_name(raw)
 
 
 def backup_dir(dest: str, host: str = None) -> str:
@@ -219,6 +224,8 @@ def run(dest: str, user: str, categories: list, passphrase: str,
     """
     from . import DRY_RUN, dry
 
+    if not DRY_RUN and IS_WINDOWS:
+        prepare_backup_dest(dest)
     host = hostname()
     root = backup_dir(dest, host)
     paths = make_layout(root)
@@ -253,7 +260,44 @@ def run(dest: str, user: str, categories: list, passphrase: str,
         sp = os.path.join(userprofile, folder)
         if os.path.isdir(sp):
             copy_tree(sp, os.path.join(paths["user"], folder))
-    # apps / settings / drivers / browsers delegated to their modules here.
+    # apps / settings / drivers / browsers: call each module; live stubs
+    # that still raise NotImplementedError are logged and skipped.
+    from . import apps as apps_mod
+    from . import drivers as drivers_mod
+    from . import browsers as browsers_mod
+    try:
+        apps_mod.export_winget(os.path.join(paths["apps"], "winget.json"))
+    except Exception as ex:
+        dry(f"backup: winget export failed: {ex}")
+    try:
+        apps_mod.inventory_appx(os.path.join(paths["apps"], "appx-inventory.json"))
+    except (NotImplementedError, Exception) as ex:
+        dry(f"backup: appx inventory skipped: {ex}")
+    try:
+        export_wifi(root)
+    except Exception as ex:
+        dry(f"backup: wifi export skipped: {ex}")
+    try:
+        export_printers_and_drives(root)
+    except Exception as ex:
+        dry(f"backup: printers/drives skipped: {ex}")
+    try:
+        export_settings(root)
+    except (NotImplementedError, Exception) as ex:
+        dry(f"backup: settings export skipped: {ex}")
+    try:
+        drivers_mod.export_drivers(paths["drivers"])
+    except (NotImplementedError, Exception) as ex:
+        dry(f"backup: drivers export skipped: {ex}")
+    for browser in ("chrome", "edge", "brave", "firefox"):
+        bdir = os.path.join(paths["browsers"], browser)
+        os.makedirs(bdir, exist_ok=True)
+        try:
+            browsers_mod.backup_browser(browser, bdir, passphrase)
+        except NotImplementedError:
+            dry(f"backup: browsers.backup_browser({browser!r}) not implemented yet")
+        except Exception as ex:
+            dry(f"backup: browser {browser} skipped: {ex}")
     write_backup_date(root)
     return root
 
@@ -261,9 +305,90 @@ def run(dest: str, user: str, categories: list, passphrase: str,
 # --------------------------------------------------------------------------- #
 # Probe + remaining stubs
 # --------------------------------------------------------------------------- #
+def parse_manage_bde_status(text: str) -> dict:
+    """Parse `manage-bde -status` text into {protection, conversion, encrypted}."""
+    protection = conversion = ""
+    for line in (text or "").splitlines():
+        low = line.lower()
+        if "protection status" in low and ":" in line:
+            protection = line.split(":", 1)[1].strip()
+        elif "conversion status" in low and ":" in line:
+            conversion = line.split(":", 1)[1].strip()
+    prot = protection.lower()
+    conv = conversion.lower()
+    # "on" is a substring of "protection", so test the value tokens / suffix.
+    encrypted = (
+        prot.endswith(" on") or prot == "on"
+        or "fully encrypted" in conv
+        or "encryption in progress" in conv
+        or "used space only" in conv
+    )
+    if "fully decrypted" in conv:
+        encrypted = False
+    return {"protection": protection, "conversion": conversion,
+            "encrypted": bool(encrypted)}
+
+
+def volume_letter(path: str) -> str:
+    """Return 'F:' from a Windows path, or '' if there is no drive letter."""
+    path = os.path.abspath(path)
+    if len(path) >= 2 and path[1] == ":":
+        return path[:2].upper()
+    return ""
+
+
+def prepare_backup_dest(dest: str) -> str:
+    """Make dest writable and unencrypted. Registers a data-disk volume so
+    Device Encryption will not auto-lock it (Travis default: BitLocker off).
+    """
+    from . import dry
+    os.makedirs(dest, exist_ok=True)
+    letter = volume_letter(dest)
+    if not IS_WINDOWS or not letter:
+        return dest
+    import subprocess
+    subprocess.run([
+        "reg", "add",
+        "HKLM\\SYSTEM\\CurrentControlSet\\Control\\BitLocker",
+        "/v", "PreventDeviceEncryption", "/t", "REG_DWORD", "/d", "1", "/f"
+    ], check=False, capture_output=True)
+    st = subprocess.run(["manage-bde", "-status", letter],
+                        capture_output=True, text=True, check=False)
+    info = parse_manage_bde_status(st.stdout or "")
+    if info["encrypted"]:
+        dry(f"backup.prepare_backup_dest: BitLocker on {letter}, turning off")
+        subprocess.run(["manage-bde", "-off", letter], check=False,
+                       capture_output=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "try { Disable-BitLocker -MountPoint %s } catch {}" % letter],
+                       check=False, capture_output=True)
+    subprocess.run(["manage-bde", "-autounlock", "-disable", letter],
+                   check=False, capture_output=True)
+    return dest
+
+
 def list_destinations() -> list:
-    """Writable drives that are not the system/wiped disk, with free space. STUB."""
-    raise NotImplementedError
+    """Writable drives that are not the Windows system volume, with free space."""
+    from . import DRY_RUN, dry
+    if DRY_RUN or not IS_WINDOWS:
+        dry("backup.list_destinations (GetLogicalDrives, skip %SystemDrive%)")
+        return []
+    import shutil, string, ctypes
+    system = (os.environ.get("SystemDrive") or "C:").upper()
+    bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+    out = []
+    for i, letter in enumerate(string.ascii_uppercase):
+        if not (bitmask & (1 << i)):
+            continue
+        root = letter + ":"
+        if root == system:
+            continue
+        try:
+            usage = shutil.disk_usage(root + "\\")
+        except OSError:
+            continue
+        out.append((root + "\\", usage.free))
+    return out
 
 
 def export_wifi(dest_root: str) -> str:
@@ -275,6 +400,8 @@ def export_wifi(dest_root: str) -> str:
         return dry(f"backup.export_wifi -> {out} "
                    f"(netsh wlan export profile key=clear folder={out})")
     import subprocess
+    # A VM or Ethernet-only PC may have wlansvc stopped; start it, then export.
+    subprocess.run(["sc", "start", "WlanSvc"], check=False, capture_output=True)
     subprocess.run(["netsh", "wlan", "export", "profile",
                     "folder=%s" % out, "key=clear"], check=False)
     return out
@@ -292,6 +419,9 @@ def export_printers_and_drives(dest_root: str) -> str:
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "Get-Printer | Export-Csv -NoTypeInformation "
                     "'%s'" % os.path.join(out, "printers.csv")], check=False)
+    subprocess.run(["reg", "export", "HKCU\\Network",
+                    os.path.join(out, "mapped-drives.reg"), "/y"],
+                   check=False, capture_output=True)
     return out
 
 
@@ -303,4 +433,18 @@ def export_settings(dest_root: str) -> str:
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"backup.export_settings -> {out} "
                    f"(wallpaper/theme/taskbar/default apps/power/region/Explorer -> *.reg, power.cfg)")
-    raise NotImplementedError
+    import subprocess
+    exports = {
+        "desktop.reg": "HKCU\\Control Panel\\Desktop",
+        "themes.reg": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes",
+        "explorer.reg": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "international.reg": "HKCU\\Control Panel\\International",
+        "taskbar.reg": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3",
+    }
+    for fn, key in exports.items():
+        subprocess.run(["reg", "export", key, os.path.join(out, fn), "/y"],
+                       check=False, capture_output=True)
+    pow_path = os.path.join(out, "power.pow")
+    subprocess.run(["powercfg", "/export", pow_path, "SCHEME_CURRENT"],
+                   check=False, capture_output=True)
+    return out

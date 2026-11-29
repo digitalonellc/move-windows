@@ -29,6 +29,11 @@ def set_log(fn):
 
 
 def dry(msg: str):
-    """Log a planned action (dry run) and return a sentinel string."""
-    _LOG(f"[dry-run] {msg}")
-    return f"dry-run: {msg}"
+    """Log a message. Prefix [dry-run] only while DRY_RUN is True.
+
+    Looks up this module's DRY_RUN at call time so `functions.DRY_RUN = False`
+    is honoured even if the caller imported `dry` earlier.
+    """
+    prefix = "[dry-run] " if DRY_RUN else ""
+    _LOG(f"{prefix}{msg}")
+    return (f"dry-run: {msg}" if DRY_RUN else msg)

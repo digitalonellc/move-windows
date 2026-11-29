@@ -154,9 +154,17 @@ def restore_user_folders(src_root: str, user: str) -> None:
 
 
 def restore_appdata(src_root: str, user: str, only: str = "") -> None:
+    from . import backup as backup_mod
     from . import DRY_RUN, dry
-    return dry(f"restore.restore_appdata {os.path.join(src_root, 'appdata')!r} "
-               f"(Roaming/Local per app)")
+    src = os.path.join(src_root, "appdata")
+    if DRY_RUN or not IS_WINDOWS:
+        return dry(f"restore.restore_appdata {src!r} (Roaming/Local per app)")
+    dest_base = os.environ.get("USERPROFILE", "")
+    for sub in ("Roaming", "Local"):
+        s = os.path.join(src, sub)
+        d = os.path.join(dest_base, "AppData", sub)
+        if os.path.isdir(s):
+            backup_mod.copy_tree(s, d)
 
 
 def restore_wifi(src_root: str) -> None:
@@ -174,17 +182,34 @@ def restore_wifi(src_root: str) -> None:
 
 def restore_printers_and_drives(src_root: str) -> None:
     from . import DRY_RUN, dry
-    return dry(f"restore.restore_printers_and_drives "
-               f"{os.path.join(src_root, 'settings')!r} "
-               f"(recreate printers; net use /persistent:yes)")
+    folder = os.path.join(src_root, "settings")
+    if DRY_RUN or not IS_WINDOWS:
+        return dry(f"restore.restore_printers_and_drives {folder!r} "
+                   f"(recreate printers; net use /persistent:yes)")
+    import subprocess
+    # Printers: CSV is an inventory; a full round-trip needs the driver already
+    # present. We import a .reg of mapped drives when the backup wrote one.
+    mapped = os.path.join(folder, "mapped-drives.reg")
+    if os.path.isfile(mapped):
+        subprocess.run(["reg", "import", mapped], check=False, capture_output=True)
 
 
 def restore_settings(src_root: str) -> None:
     from . import DRY_RUN, dry
     restore_wifi(src_root)
     restore_printers_and_drives(src_root)
-    return dry(f"restore.restore_settings "
-               f"(wallpaper/theme/power/region/Explorer from *.reg)")
+    folder = os.path.join(src_root, "settings")
+    if DRY_RUN or not IS_WINDOWS:
+        return dry(f"restore.restore_settings "
+                   f"(wallpaper/theme/power/region/Explorer from *.reg)")
+    import glob, subprocess
+    for reg in glob.glob(os.path.join(folder, "*.reg")):
+        subprocess.run(["reg", "import", reg], check=False, capture_output=True)
+    pow_path = os.path.join(folder, "power.pow")
+    if os.path.isfile(pow_path):
+        subprocess.run(["powercfg", "/import", pow_path], check=False,
+                       capture_output=True)
+    return folder
 
 
 def restore_drivers(src_root: str) -> None:

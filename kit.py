@@ -880,6 +880,53 @@ def self_test(argv):
     return 0
 
 
+
+def cli_run(argv):
+    """Run backup or restore from the command line.
+
+    Real work runs only on Windows and only when --dry-run is not set.
+    Off Windows, DRY_RUN stays on (box-safe).
+    """
+    import argparse
+    import functions
+    import functions.backup as backup_mod
+    import functions.restore as restore_mod
+
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("--backup", action="store_true")
+    ap.add_argument("--restore", action="store_true")
+    ap.add_argument("--reinstall", action="store_true")
+    ap.add_argument("--dest", default="")
+    ap.add_argument("--src", default="")
+    ap.add_argument("--passphrase", default="")
+    ap.add_argument("--user", default="")
+    ap.add_argument("--only", default="")
+    ap.add_argument("--skip", default="")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--exec", action="store_true")
+    ap.add_argument("--headless", action="store_true")
+    args, _ = ap.parse_known_args(argv)
+
+    dry = bool(args.dry_run) or not IS_WINDOWS
+    functions.DRY_RUN = dry
+    functions.set_log(print)
+    user = args.user or username()
+    print(f"{APP_NAME} v{VERSION} cli dry_run={dry} windows={IS_WINDOWS}")
+    if args.backup:
+        if not args.dest:
+            print("error: --backup requires --dest"); return 2
+        root = backup_mod.run(args.dest, user, ["browsers", "common"], args.passphrase)
+        print(f"backup root: {root}")
+        return 0
+    if args.restore:
+        if not args.src:
+            print("error: --restore requires --src"); return 2
+        done = restore_mod.run(args.src, user, args.only, args.skip, args.passphrase)
+        print(f"restore: {done}")
+        return 0
+    return 0
+
+
 def first_stage_housekeeping():
     try:
         home = os.path.expanduser("~")
@@ -897,10 +944,14 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--help" in argv or "-h" in argv:
         print(f"{APP_NAME} v{VERSION}")
-        print("usage: kit.py [--self-test] [--headless] [--cleanup] [--reinstall|--restore|--backup] [--help]")
+        print("usage: kit.py [--self-test] [--headless] [--cleanup] [--reinstall|--restore|--backup] [--dest PATH] [--src PATH] [--passphrase STR] [--dry-run] [--help]")
         return 0
     if "--self-test" in argv:
         return self_test(argv)
+    if "--backup" in argv or "--restore" in argv:
+        # With dest/src this is an executable run, not just the wizard start page.
+        if any(a.startswith("--dest") or a.startswith("--src") or a == "--dest" or a == "--src" for a in argv) or "--dry-run" in argv or "--exec" in argv:
+            return cli_run(argv)
     if "--cleanup" in argv:
         r = maint.cleanup_temp()
         print(r["summary"])

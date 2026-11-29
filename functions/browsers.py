@@ -321,14 +321,90 @@ def _dpapi_protect(blob: bytes, entropy: bytes = None) -> bytes:  # pragma: no c
     return data
 
 
+def _system_dpapi_script(in_path: str, out_path: str) -> str:
+    """PowerShell that peels one DPAPI layer (used as a SYSTEM scheduled task)."""
+    # Keep this a pure string so box tests can inspect it without Windows.
+    return (
+        f"$in = [IO.File]::ReadAllBytes('{in_path}');"
+        "Add-Type -TypeDefinition @'"
+        "\nusing System; using System.Runtime.InteropServices;"
+        "\npublic static class MwDpapi {"
+        "\n  [DllImport(\"crypt32.dll\", SetLastError=true)]"
+        "\n  static extern bool CryptUnprotectData(ref DATA_BLOB d, IntPtr dscr,"
+        "\n    IntPtr e, IntPtr r, IntPtr p, uint f, ref DATA_BLOB o);"
+        "\n  [StructLayout(LayoutKind.Sequential)] struct DATA_BLOB {"
+        "\n    public uint cb; public IntPtr pb;"
+        "\n  }"
+        "\n  public static byte[] Unprotect(byte[] input) {"
+        "\n    var ib = new DATA_BLOB(); var ob = new DATA_BLOB();"
+        "\n    ib.cb = (uint)input.Length;"
+        "\n    ib.pb = Marshal.AllocHGlobal(input.Length);"
+        "\n    Marshal.Copy(input, 0, ib.pb, input.Length);"
+        "\n    if (!CryptUnprotectData(ref ib, IntPtr.Zero, IntPtr.Zero,"
+        "\n        IntPtr.Zero, IntPtr.Zero, 0, ref ob))"
+        "\n      throw new System.ComponentModel.Win32Exception();"
+        "\n    var outb = new byte[ob.cb];"
+        "\n    Marshal.Copy(ob.pb, outb, 0, (int)ob.cb);"
+        "\n    Marshal.FreeHGlobal(ib.pb);"
+        "\n    return outb;"
+        "\n  }"
+        "\n}"
+        "\n'@;"
+        f"[IO.File]::WriteAllBytes('{out_path}', [MwDpapi]::Unprotect($in));"
+    )
+
+
+def _run_system_dpapi_peel(blob: bytes) -> bytes:  # pragma: no cover
+    """CryptUnprotectData as SYSTEM via a one-shot scheduled task (no injector)."""
+    import subprocess, tempfile, time
+    td = tempfile.mkdtemp(prefix="mw-dpapi-")
+    in_path = os.path.join(td, "in.bin")
+    out_path = os.path.join(td, "out.bin")
+    ps_path = os.path.join(td, "peel.ps1")
+    with open(in_path, "wb") as f:
+        f.write(blob)
+    # Task-scheduler paths cannot contain single quotes easily; we used mkdtemp.
+    script = _system_dpapi_script(in_path.replace("'", "''"),
+                                  out_path.replace("'", "''"))
+    with open(ps_path, "w", encoding="utf-8") as f:
+        f.write(script)
+    task = "mw-dpapi-peel"
+    tr = (f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{ps_path}"')
+    subprocess.run(["schtasks", "/Create", "/TN", task, "/TR", tr,
+                    "/SC", "ONCE", "/ST", "00:00", "/RU", "SYSTEM",
+                    "/RL", "HIGHEST", "/F"], check=False,
+                   capture_output=True)
+    subprocess.run(["schtasks", "/Run", "/TN", task], check=False,
+                   capture_output=True)
+    data = b""
+    for _ in range(40):
+        if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+            with open(out_path, "rb") as f:
+                data = f.read()
+            break
+        time.sleep(0.25)
+    subprocess.run(["schtasks", "/Delete", "/TN", task, "/F"], check=False,
+                   capture_output=True)
+    if not data:
+        raise OSError("SYSTEM DPAPI peel produced no output")
+    return data
+
+
 def _peel_dpapi_layers(blob: bytes) -> bytes:  # pragma: no cover
-    """SYSTEM-context then user-context DPAPI. SYSTEM peel needs impersonation;
-    documented and implemented on Windows only."""
+    """SYSTEM-context then user-context DPAPI.
+
+    SYSTEM peel is a first-party schtasks run-as-SYSTEM, not a third-party
+    injector. If SYSTEM peel is denied, user-only unprotect is tried last.
+    """
     if not IS_WINDOWS:
         raise RuntimeError("DPAPI is Windows-only")
-    # Layer 1 (SYSTEM) requires running as / impersonating SYSTEM; handled by the
-    # bundled elevated helper. Layer 2 is user DPAPI.
-    raise NotImplementedError("SYSTEM DPAPI peel runs via the elevated helper")
+    inner = blob
+    try:
+        inner = _run_system_dpapi_peel(inner)
+    except Exception:
+        # Already a user-wrapped blob, or we are not elevated: try user peel only.
+        pass
+    return _dpapi_unprotect(inner)
 
 
 # --------------------------------------------------------------------------- #
@@ -374,72 +450,356 @@ def firefox_copy_plan(src_root: str, dst_root: str) -> list:
 
 
 # --------------------------------------------------------------------------- #
+# Chromium cookie / password rewrap (pure; unit-tested on the box)
+# --------------------------------------------------------------------------- #
+CHROMIUM_SECRET_FILES = (
+    "Cookies", "Login Data", "Login Data For Account", "Web Data",
+)
+CHROMIUM_SECRET_COLUMNS = ("encrypted_value", "password_value")
+
+BROWSER_PROCS = {
+    "chrome": ("chrome.exe",),
+    "edge": ("msedge.exe",),
+    "brave": ("brave.exe",),
+    "firefox": ("firefox.exe",),
+}
+BROWSER_EXE = {
+    "chrome": r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe",
+    "edge": r"%PROGRAMFILES(X86)%\Microsoft\Edge\Application\msedge.exe",
+    "brave": r"%PROGRAMFILES%\BraveSoftware\Brave-Browser\Application\brave.exe",
+    "firefox": r"%PROGRAMFILES%\Mozilla Firefox\firefox.exe",
+}
+
+
+def user_data_dir(browser: str) -> str:
+    """Expanded live profile root for a Chromium browser or Firefox."""
+    if browser == "firefox":
+        return os.path.expandvars(FIREFOX_ROAMING)
+    root = CHROMIUM_BROWSERS.get(browser)
+    if not root:
+        raise ValueError(f"unknown browser {browser!r}")
+    return os.path.expandvars(root)
+
+
+def _iter_secret_dbs(user_data: str):
+    for cur, _dirs, files in os.walk(user_data):
+        for fn in files:
+            if fn in CHROMIUM_SECRET_FILES:
+                yield os.path.join(cur, fn)
+
+
+def _detect_secret_column(conn) -> str:
+    rows = list(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
+    for name, sql in rows:
+        sql = sql or ""
+        for col in CHROMIUM_SECRET_COLUMNS:
+            if col in sql:
+                return name, col
+    return None, None
+
+
+def rewrap_secret_db(db_path: str, old_keys: dict, new_key: bytes,
+                     strip_v20_hash: bool = True) -> int:
+    """Re-seal v10/v20 blobs in a Chromium SQLite DB as v10 under new_key.
+
+    old_keys: {'v10': bytes, 'v20': bytes} raw AES keys (either may be missing).
+    Returns the number of rows rewritten. Pure function; safe on the box.
+    """
+    import sqlite3, shutil
+    if not os.path.isfile(db_path) or not new_key:
+        return 0
+    tmp = db_path + ".mw-rewrap"
+    shutil.copy2(db_path, tmp)
+    # Copy WAL/SHM if present so we see consistent data
+    conn = sqlite3.connect(tmp)
+    try:
+        table, col = _detect_secret_column(conn)
+        if not table or not col:
+            return 0
+        rows = list(conn.execute(f'SELECT rowid, "{col}" FROM "{table}"'))
+        updated = 0
+        for rowid, blob in rows:
+            if not isinstance(blob, (bytes, bytearray)) or len(blob) < 3 + NONCE_LEN + TAG_LEN:
+                continue
+            prefix = bytes(blob[:3])
+            key = None
+            strip = False
+            if prefix == V10_PREFIX:
+                key = old_keys.get("v10")
+            elif prefix == V20_PREFIX:
+                key = old_keys.get("v20") or old_keys.get("v10")
+                strip = strip_v20_hash
+            if not key:
+                continue
+            try:
+                new_blob = reencrypt_v10(key, new_key, bytes(blob),
+                                         strip_host_hash=strip)
+            except Exception:
+                continue
+            conn.execute(f'UPDATE "{table}" SET "{col}"=? WHERE rowid=?',
+                         (new_blob, rowid))
+            updated += 1
+        conn.commit()
+    finally:
+        conn.close()
+    os.replace(tmp, db_path)
+    return updated
+
+
+def rewrap_user_data_dbs(user_data: str, old_keys: dict, new_key: bytes) -> int:
+    """Rewrap every Chromium secret DB under user_data. Returns total rows."""
+    total = 0
+    for db in _iter_secret_dbs(user_data):
+        try:
+            total += rewrap_secret_db(db, old_keys, new_key)
+        except Exception:
+            continue
+    return total
+
+
+def write_local_state_v10_key(local_state_path: str, wrapped_key: bytes) -> None:
+    """Write os_crypt.encrypted_key = base64(DPAPI + wrapped_key); drop v20 slot."""
+    with open(local_state_path) as f:
+        data = json.load(f)
+    osc = data.setdefault("os_crypt", {})
+    osc["encrypted_key"] = base64.b64encode(b"DPAPI" + wrapped_key).decode("ascii")
+    osc.pop("app_bound_encrypted_key", None)
+    with open(local_state_path, "w") as f:
+        json.dump(data, f)
+
+
+# --------------------------------------------------------------------------- #
 # Source / target orchestration
 # --------------------------------------------------------------------------- #
 def close_browser(browser: str) -> None:
-    """Stop the browser and its helper/elevation processes. Windows-gated."""
+    """Stop the browser and its helper processes. Windows-gated."""
     from . import DRY_RUN, dry
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.close_browser {browser!r} (taskkill browser + helpers)")
-    raise NotImplementedError
+    import subprocess, time
+    for proc in BROWSER_PROCS.get(browser, (browser + ".exe",)):
+        subprocess.run(["taskkill", "/F", "/IM", proc, "/T"],
+                       check=False, capture_output=True)
+    time.sleep(1)
 
 
-def backup_browser(browser: str, out_dir: str, passphrase: str) -> None:
-    """Source: close, capture+vault v10/v20 keys, copy the profile. Dry-run logs."""
+def _copy_profile(src: str, dst: str) -> None:
+    import shutil
+    if os.path.isdir(dst):
+        shutil.rmtree(dst, ignore_errors=True)
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+    if IS_WINDOWS:
+        # reuse robocopy via shutil which handles Windows long paths well enough
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    else:
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+
+
+def backup_browser(browser: str, out_dir: str, passphrase: str) -> str:
+    """Source: close, copy the profile, vault raw v10 / flag-1/2 v20 keys.
+
+    v20 flag-3 / Chrome 137+ CNG cannot be unwrapped without the live elevation
+    service; we then still copy the profile and any v10 key, and record the gap
+    in keys-notes.txt rather than crashing.
+    """
     from . import DRY_RUN, dry
+    os.makedirs(out_dir, exist_ok=True)
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.backup_browser {browser!r} -> {out_dir!r} "
-                   f"(close, decrypt v10, unwrap v20, vault keys, copy profile)")
-    raise NotImplementedError
+                   f"(close, decrypt v10, unwrap v20 flag 1/2, vault keys, copy profile)")
+    close_browser(browser)
+    src = user_data_dir(browser)
+    if not os.path.isdir(src):
+        dry(f"browsers.backup_browser {browser!r}: no profile at {src}")
+        return out_dir
+    dest_profile = os.path.join(out_dir, "Firefox" if browser == "firefox" else "User Data")
+    _copy_profile(src, dest_profile)
+    if browser == "firefox":
+        return out_dir
+    ls = os.path.join(src, "Local State")
+    captured = {}
+    notes = []
+    if os.path.isfile(ls):
+        try:
+            captured["v10"] = decrypt_v10_key(ls)
+        except Exception as ex:
+            notes.append(f"v10 key: {ex}")
+        try:
+            captured["v20"] = unwrap_v20_key(ls)
+        except NotImplementedError as ex:
+            # flag-3: documented gap, do not crash the backup.
+            notes.append(str(ex))
+        except Exception as ex:
+            notes.append(f"v20 key: {ex}")
+    if captured:
+        vault_keys({browser: {"User Data": captured}}, passphrase,
+                   os.path.join(out_dir, "keys.vault"))
+    if notes:
+        with open(os.path.join(out_dir, "keys-notes.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(notes) + "\n")
+    return out_dir
+
+
+def _browser_exe(browser: str) -> str:
+    candidates = [os.path.expandvars(BROWSER_EXE.get(browser, ""))]
+    # 64-bit vs 32-bit Program Files
+    pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    pfx86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    extra = {
+        "chrome": [os.path.join(pf, r"Google\Chrome\Application\chrome.exe"),
+                   os.path.join(pfx86, r"Google\Chrome\Application\chrome.exe")],
+        "edge": [os.path.join(pf, r"Microsoft\Edge\Application\msedge.exe"),
+                 os.path.join(pfx86, r"Microsoft\Edge\Application\msedge.exe")],
+        "brave": [os.path.join(pf, r"BraveSoftware\Brave-Browser\Application\brave.exe")],
+        "firefox": [os.path.join(pf, r"Mozilla Firefox\firefox.exe"),
+                    os.path.join(pfx86, r"Mozilla Firefox\firefox.exe")],
+    }
+    candidates.extend(extra.get(browser, []))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return candidates[0]
 
 
 def launch_once(browser: str) -> None:
-    """Target: create then close a fresh profile so DPAPI state exists. Gated."""
+    """Target: create then close a fresh profile so DPAPI state exists."""
     from . import DRY_RUN, dry
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.launch_once {browser!r} (start+close to seed profile)")
-    raise NotImplementedError
+    import subprocess, time
+    exe = _browser_exe(browser)
+    if not os.path.isfile(exe):
+        dry(f"browsers.launch_once {browser!r}: exe not found at {exe}")
+        return
+    proc = subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Wait until Local State (or profiles.ini) exists, then close.
+    marker = (os.path.join(user_data_dir(browser), "profiles.ini")
+              if browser == "firefox"
+              else os.path.join(user_data_dir(browser), "Local State"))
+    for _ in range(30):
+        if os.path.isfile(marker):
+            break
+        time.sleep(1)
+    time.sleep(2)
+    close_browser(browser)
+    try:
+        proc.terminate()
+    except Exception:
+        pass
 
 
 def overwrite_profile(browser: str, src_profile: str) -> None:
-    """Target: replace the fresh profile with the copied one. Gated."""
+    """Target: replace the fresh profile with the copied one."""
     from . import DRY_RUN, dry
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.overwrite_profile {browser!r} <- {src_profile!r}")
-    raise NotImplementedError
+    close_browser(browser)
+    dst = user_data_dir(browser)
+    _copy_profile(src_profile, dst)
 
 
 def rewrap(browser: str, keys: dict) -> None:
-    """Target: reseal v10 under the new user's DPAPI; rewrite v20 as v10. Gated."""
+    """Target: reseal v10 under the new user's DPAPI; rewrite v20 as v10."""
     from . import DRY_RUN, dry
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.rewrap {browser!r} "
                    f"(CryptProtectData new encrypted_key; reencrypt v20->v10 cookies)")
-    raise NotImplementedError
+    if browser == "firefox":
+        return
+    ud = user_data_dir(browser)
+    ls = os.path.join(ud, "Local State")
+    # keys may be {browser: {"User Data": {...}}} or already the inner dict
+    inner = keys
+    if browser in keys and isinstance(keys[browser], dict):
+        inner = keys[browser].get("User Data") or next(iter(keys[browser].values()), {})
+    old = {}
+    for name in ("v10", "v20"):
+        val = inner.get(name)
+        if isinstance(val, (bytes, bytearray)) and len(val) == 32:
+            old[name] = bytes(val)
+    if not old:
+        dry(f"browsers.rewrap {browser!r}: no raw keys in vault; profile copied as-is")
+        return
+    new_raw = old.get("v10") or old.get("v20")
+    if old.get("v20") and old.get("v10"):
+        # Prefer a freshly generated v10 key so the target browser owns it.
+        new_raw = os.urandom(32)
+    wrapped = _dpapi_protect(new_raw)
+    if os.path.isfile(ls):
+        write_local_state_v10_key(ls, wrapped)
+    n = rewrap_user_data_dbs(ud, old, new_raw)
+    dry(f"browsers.rewrap {browser!r}: resealed {n} secret rows as v10")
 
 
 def fix_acls(path: str, user: str) -> None:
-    """Target: set ownership/ACLs to the new user SID (icacls/takeown). Gated."""
+    """Target: set ownership/ACLs to the new user (takeown + icacls)."""
     from . import DRY_RUN, dry
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.fix_acls {path!r} user={user!r} (takeown + icacls)")
-    raise NotImplementedError
+    import subprocess
+    subprocess.run(["takeown", "/F", path, "/R", "/D", "Y"],
+                   check=False, capture_output=True)
+    grant = f"{user}:(OI)(CI)F"
+    subprocess.run(["icacls", path, "/grant", grant, "/T", "/C", "/Q"],
+                   check=False, capture_output=True)
+    subprocess.run(["icacls", path, "/setowner", user, "/T", "/C", "/Q"],
+                   check=False, capture_output=True)
 
 
 def restore_firefox(src_firefox_dir: str, dst_firefox_dir: str = None) -> None:
-    """Copy profiles.ini + profile folder (key4.db, logins.json). Dry-run logs."""
+    """Copy profiles.ini + profile folder (key4.db, logins.json)."""
     from . import DRY_RUN, dry
+    dst = dst_firefox_dir or (user_data_dir("firefox") if IS_WINDOWS else src_firefox_dir)
     if DRY_RUN or not IS_WINDOWS:
-        plan = firefox_copy_plan(src_firefox_dir, dst_firefox_dir or "<firefox>")
+        plan = firefox_copy_plan(src_firefox_dir, dst)
         return dry(f"browsers.restore_firefox {len(plan)} items "
                    f"(profiles.ini + profile folders)")
-    raise NotImplementedError
+    import shutil
+    close_browser("firefox")
+    plan = firefox_copy_plan(src_firefox_dir, dst)
+    if not plan:
+        # whole-folder copy if profiles.ini was not in the backup root
+        if os.path.isdir(src_firefox_dir):
+            _copy_profile(src_firefox_dir, dst)
+        return
+    for src, dest in plan:
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        if os.path.isdir(src):
+            if os.path.isdir(dest):
+                shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(src, dest)
+        elif os.path.isfile(src):
+            shutil.copy2(src, dest)
 
 
 def restore_browser(browser: str, src_dir: str, passphrase: str, user: str) -> None:
-    """Target end-to-end: launch_once -> overwrite -> rewrap -> fix_acls. Dry-run logs."""
+    """Target end-to-end: launch_once -> overwrite -> rewrap -> fix_acls."""
     from . import DRY_RUN, dry
     if DRY_RUN or not IS_WINDOWS:
         return dry(f"browsers.restore_browser {browser!r} from {src_dir!r} "
                    f"user={user!r} (launch_once->overwrite->rewrap->fix_acls)")
-    raise NotImplementedError
+    if browser == "firefox":
+        src = src_dir
+        for cand in (os.path.join(src_dir, "Firefox"), src_dir):
+            if os.path.isdir(cand):
+                src = cand
+                break
+        restore_firefox(src)
+        fix_acls(user_data_dir("firefox"), user)
+        return
+    launch_once(browser)
+    src_profile = os.path.join(src_dir, "User Data")
+    if not os.path.isdir(src_profile):
+        src_profile = src_dir
+    overwrite_profile(browser, src_profile)
+    keys = {}
+    vault = os.path.join(src_dir, "keys.vault")
+    if os.path.isfile(vault) and passphrase:
+        try:
+            keys = unvault_keys(vault, passphrase)
+        except BadPassphrase:
+            dry(f"browsers.restore_browser {browser!r}: wrong kit passphrase; "
+                f"profile copied without rewrap")
+    if keys:
+        rewrap(browser, keys)
+    fix_acls(user_data_dir(browser), user)

@@ -25,6 +25,9 @@ class LnkRunAs(unittest.TestCase):
             launcher.set_lnk_runas(path)
             self.assertTrue(launcher.lnk_has_runas(path))
 
+    @unittest.skipIf(launcher.IS_WINDOWS,
+                     "this case is the off-Windows no-op; Windows is covered "
+                     "by test_install_to_temp_desktop_sets_runas")
     def test_install_is_noop_off_windows_without_desktop(self):
         self.assertFalse(launcher.IS_WINDOWS)
         real = launcher.desktop_dir()
