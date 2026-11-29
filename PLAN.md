@@ -1,6 +1,6 @@
 # move-windows build plan
 
-Status: **0.3.0** — wizard core + backup.py/apps.py builders with passing box
+Status: **0.4.0** — wizard core + backup.py/apps.py builders with passing box
 tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
 
 ## Target & locked decisions
@@ -24,17 +24,20 @@ tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
   - winget export + Appx/ARP inventory parsing; unmatched-apps detection.
   - Dry-run backup.run builds a real sample tree under `_dry-run-out`.
   - tests/ (14 tests) pass on the Linux box.
+- 0.4.0 browsers.py (seamless sessions, the headline crypto):
+  - Passphrase vault: AES-256-GCM + scrypt; store/load round-trip; wrong
+    passphrase -> BadPassphrase; raw keys never in the clear.
+  - v10: encrypt/decrypt (v10/v20 blob format), reencrypt to a new key, v20
+    host-hash strip; Local State key parsing (DPAPI/APPB prefix strip).
+  - v20 APPB: parse tag + flag; flag 1 (AES-GCM) and flag 2 (ChaCha20) unwrap
+    against the public keys; flag 3 / Chrome 137+ CNG documented Windows-live-only.
+  - Firefox: profiles.ini parse + copy-plan builder (key4.db/logins.json travel).
+  - Target flow (launch_once/overwrite/rewrap/fix_acls) + DPAPI helpers gated
+    behind IS_WINDOWS; dry-run logs off Windows.
+  - tests/test_browsers.py (14 tests) pass on the box; 28 tests total.
 
 ## Build order (next turns)
-1. **browsers.py** — key vault + rewrap, with unit tests:
-   - v10: CryptUnprotectData wrapper (Windows) + synthetic AES-GCM fixtures to
-     test the cookie/password decrypt+re-encrypt math cross-platform.
-   - v20 APPB: parse `app_bound_encrypted_key` (APPB tag, 3 layers, flag byte);
-     test flag 1/2 unwrap with synthetic public-key fixtures; flag 3 path needs
-     the live source service (Windows-only, documented).
-   - passphrase vault: AES-256-GCM + scrypt/Argon2; round-trip test on the box.
-   - target rewrap: launch_once/overwrite/rewrap/fix_acls (Windows-gated).
-2. **unattend.py** — generate autounattend.xml with fixture asserts (local admin,
+1. **unattend.py** — generate autounattend.xml with fixture asserts (local admin,
    HideOnlineAccountScreens, generic Pro key, FirstLogonCommands) + ventoy.json.
 3. **drivers.py** — pnputil export/install wrappers (Windows runtime).
 4. **restore.py** — selective order apps->files->appdata->settings->drivers->

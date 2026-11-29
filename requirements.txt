@@ -1,0 +1,2 @@
+# Runtime dependency for browsers.py crypto (vault + v10/v20 cookie handling).
+cryptography>=42
