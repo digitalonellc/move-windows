@@ -1,0 +1,6 @@
+[
+  { "Name": "Microsoft.WindowsStore", "PackageFullName": "Microsoft.WindowsStore_22410.1401.6.0_x64__8wekyb3d8bbwe", "PackageFamilyName": "Microsoft.WindowsStore_8wekyb3d8bbwe", "Publisher": "CN=Microsoft Corporation" },
+  { "Name": "Microsoft.Paint", "PackageFullName": "Microsoft.Paint_11.2404.1020.0_x64__8wekyb3d8bbwe", "PackageFamilyName": "Microsoft.Paint_8wekyb3d8bbwe", "Publisher": "CN=Microsoft Corporation" },
+  { "Name": "SpotifyAB.SpotifyMusic", "PackageFullName": "SpotifyAB.SpotifyMusic_1.0.0.0_x64__zpdnekdrzrea0", "PackageFamilyName": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "Publisher": "CN=Spotify AB" },
+  { "Name": "Microsoft.PowerToys", "PackageFullName": "Microsoft.PowerToys_0.80.0.0_x64__8wekyb3d8bbwe", "PackageFamilyName": "Microsoft.PowerToys_8wekyb3d8bbwe", "Publisher": "CN=Microsoft Corporation" }
+]

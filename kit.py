@@ -39,6 +39,9 @@ except OSError:
 # Default backup layout: <drive>/move-windows-backups/<hostname>  (loose files).
 BACKUP_DIR = "move-windows-backups"
 
+# Where a dry-run backup writes its sample tree on a non-Windows box.
+DRY_OUT = os.path.join(HERE, "_dry-run-out")
+
 # Run log location (per-user, never in the kit folder).
 if IS_WINDOWS:
     _STATE = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "move-windows-kit")
@@ -99,7 +102,7 @@ def list_drives(writable=True):
     return [
         ("D:\\", "D:\\  (stub 128 GB free)"),
         ("E:\\", "E:\\  (stub USB 64 GB free)"),
-        ("/tmp/move-windows-dryrun", "/tmp/move-windows-dryrun  (box dry-run folder)"),
+        (os.path.join(HERE, "_dry-run-out"), os.path.join(HERE, "_dry-run-out") + "  (box dry-run folder)"),
     ]
 
 
@@ -737,7 +740,7 @@ def self_test(argv):
         W = Wizard(start=task)
         # fill required fields with safe stub values
         stub = {
-            "dest": "/tmp/move-windows-dryrun",
+            "dest": DRY_OUT,
             "src": list_backups()[0][0],
             "passphrase": "test-pass",
             "iso": "/tmp/Win11_26H2_Pro.iso",

@@ -24,3 +24,6 @@ desktop.ini
 *.key
 *.vault
 answers.env
+
+# Dry-run sample output (box only)
+_dry-run-out/
