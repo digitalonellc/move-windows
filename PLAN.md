@@ -1,6 +1,6 @@
 # move-windows build plan
 
-Status: **0.4.0** — wizard core + backup.py/apps.py builders with passing box
+Status: **0.5.0** — wizard core + backup.py/apps.py builders with passing box
 tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
 
 ## Target & locked decisions
@@ -35,6 +35,15 @@ tests. Nothing mounts, writes, installs, or touches a USB/VM/Windows partition.
   - Target flow (launch_once/overwrite/rewrap/fix_acls) + DPAPI helpers gated
     behind IS_WINDOWS; dry-run logs off Windows.
   - tests/test_browsers.py (14 tests) pass on the box; 28 tests total.
+- 0.5.0 unattend.py:
+  - build_autounattend: real Win11 26H2 Pro answer file (windowsPE/specialize/
+    oobeSystem), local admin in Administrators, HideOnlineAccountScreens/
+    HideWirelessSetupInOOBE/ProtectYourPC=3, generic Pro edition key, DriverPaths,
+    FirstLogonCommands -> Restore shortcut; no-MSA; no plaintext password stored.
+  - ventoy_config / write_ventoy_json (auto_install ISO->template mapping).
+  - tests/test_unattend.py (13 tests) pass; 41 tests total.
+  - VM-TEST.md written (design only; KVM/QEMU+OVMF+swtpm; VM-A seed / VM-B
+    restore; guard rails against touching the real partition).
 
 ## Build order (next turns)
 1. **unattend.py** — generate autounattend.xml with fixture asserts (local admin,
