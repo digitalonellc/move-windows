@@ -45,7 +45,7 @@ one targets Windows only.
 ## Usage
 
 ```cmd
-move-windows.cmd            :: start the wizard
+move-windows.cmd            :: puts a Desktop shortcut in place, then starts as Administrator
 py -3 kit.py --help         :: command-line options
 ```
 
@@ -68,6 +68,12 @@ py -3 kit.py --help         :: command-line options
 - **BitLocker / Secure Boot:** the hands-off install does not enable BitLocker.
   If Secure Boot is on, use Ventoy's Secure Boot path and enroll its key.
 - **Disk choice and ERASE** are confirmed by hand, by design.
+
+## Versions, backups and cleanup
+
+- New releases are copied to `~/Documents/move-windows-vX.Y`. Previous copies and zips are moved to `Desktop\\Old revisions` (never deleted).
+- The welcome page has **Manage backups** (list, rename, delete with name and size confirmation) and **Cleanup**.
+- On exit the kit asks *Clean up temporary files now?* and notes *This will not delete any backup.* Cleanup only removes kit staging, partial archives, `.tmp` files and kit caches.
 
 ## License
 

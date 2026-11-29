@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -51,6 +52,8 @@ else:
     _CONFIG = os.path.join(os.path.expanduser("~"), ".config", "move-windows-kit")
 RUNLOG = os.path.join(_STATE, "last-run.log")
 ANSWERS = os.path.join(_CONFIG, "answers.json")
+
+from functions import launcher, maintenance as maint
 
 
 def hostname() -> str:
@@ -151,7 +154,7 @@ PRESETS = [
      "Bring your files, settings, apps and browser sessions back from a backup.",
      ["restore"]),
     ("backup", "Back up only",
-     "Save everything to a drive, change nothing else.", ["backup"]),
+     "Copy files, settings, app lists and browser sessions to a drive. Nothing is installed or changed on this PC.", ["backup"]),
     ("custom", "Choose the steps myself", "Pick any steps below.", None),
 ]
 
@@ -174,9 +177,10 @@ def pages():
     P["backup"] = dict(
         title="Back up",
         intro=(
-            "Back up user folders, selected app data, an app inventory, Wi-Fi "
+            "This only copies user folders, selected app data, an app inventory, Wi-Fi "
             "profiles, printers, mapped drives, drivers and your browser sessions "
-            "to a drive that is not being wiped."
+            "from this computer. Apps are inventoried, not installed. Nothing is applied here. "
+            "Restore is a separate step, usually on another PC. Pick a drive that is not being wiped."
         ),
         fields=[
             dict(key="dest", label="Back up to", type="choice", browse=True,
@@ -471,8 +475,9 @@ def run_tk(start=None):
 
     # Welcome
     fr = page("welcome", "Welcome",
-              "This wizard asks a few questions, shows a summary, then does "
-              "everything by itself. Nothing is changed until you press Start.")
+              "Pick Backup to copy this computer only, Restore to apply a backup "
+              "on this PC (usually after moving or reinstalling), or Reinstall to "
+              "back up, wipe, and install Windows. Nothing is changed until you press Start.")
     checks = {k: tk.BooleanVar(value=k in W.tasks) for k, _ in TASKS}
     preset = tk.StringVar(value="custom")
     r = 2
@@ -491,6 +496,99 @@ def run_tk(start=None):
     for k, label in TASKS:
         ttk.Checkbutton(fr, text=label, variable=checks[k]).grid(row=r, column=0, columnspan=3, sticky="w", padx=20)
         r += 1
+
+    def tk_do_cleanup():
+        from tkinter import messagebox
+        r_ = maint.cleanup_temp()
+        messagebox.showinfo("Cleanup", r_["summary"], parent=root)
+
+    def tk_ask_cleanup():
+        from tkinter import messagebox
+        return messagebox.askyesno(
+            "Clean up temporary files?",
+            "Clean up temporary files now?\n\nThis will not delete any backup.",
+            parent=root)
+
+    def tk_open_backups():
+        from tkinter import messagebox, simpledialog
+        bw = tk.Toplevel(root)
+        bw.title("Backups")
+        bw.geometry("740x420")
+        ttk.Label(bw, text="Backups found on this computer and attached drives.", wraplength=700).pack(anchor="w", padx=10, pady=(10, 2))
+        ttk.Label(bw, text="Delete asks for confirmation and shows the name and size. Cleanup never deletes a backup.", wraplength=700).pack(anchor="w", padx=10, pady=(0, 8))
+        cols = ("host", "date", "size", "path")
+        tree = ttk.Treeview(bw, columns=cols, show="headings", height=12)
+        for c, w in (("host", 120), ("date", 150), ("size", 90), ("path", 340)):
+            tree.heading(c, text=c.capitalize())
+            tree.column(c, width=w)
+        tree.pack(fill="both", expand=True, padx=10)
+        hint = ttk.Label(bw, text="", wraplength=700)
+        hint.pack(anchor="w", padx=10, pady=4)
+        recs = []
+
+        def refresh():
+            for i in tree.get_children():
+                tree.delete(i)
+            recs.clear()
+            try:
+                recs.extend(maint.list_backup_records([p for p, _ in list_backups()]))
+            except Exception as ex:
+                hint["text"] = str(ex)
+                return
+            for rec in recs:
+                tree.insert("", "end", values=(rec["host"], rec["date"], rec["size_label"], rec["path"]))
+            hint["text"] = f"{len(recs)} backup(s)." if recs else "No backups found. Plug in a backup drive and press Refresh."
+
+        def selected():
+            sel = tree.selection()
+            if not sel:
+                hint["text"] = "Select a backup first."
+                return None
+            path = tree.item(sel[0], "values")[3]
+            return next((x for x in recs if x["path"] == path), None)
+
+        def do_rename():
+            rec = selected()
+            if not rec:
+                return
+            name = simpledialog.askstring("Rename backup", f"Rename {rec['host']} ({rec['size_label']}) to:",
+                                          initialvalue=rec["host"], parent=bw)
+            if not name:
+                return
+            try:
+                maint.rename_backup(rec["path"], name)
+                refresh()
+            except Exception as ex:
+                messagebox.showerror("Rename", str(ex), parent=bw)
+
+        def do_delete():
+            rec = selected()
+            if not rec:
+                return
+            if not messagebox.askyesno(
+                    "Delete backup?",
+                    f"Delete backup '{rec['host']}' ({rec['size_label']}) at\n{rec['path']}\n\nThis cannot be undone.",
+                    parent=bw):
+                return
+            try:
+                maint.delete_backup(rec["path"])
+                refresh()
+                hint["text"] = f"Deleted {rec['host']} ({rec['size_label']})."
+            except Exception as ex:
+                messagebox.showerror("Delete", str(ex), parent=bw)
+
+        bar = ttk.Frame(bw)
+        bar.pack(fill="x", padx=10, pady=8)
+        ttk.Button(bar, text="Refresh", command=refresh).pack(side="left", padx=2)
+        ttk.Button(bar, text="Rename", command=do_rename).pack(side="left", padx=2)
+        ttk.Button(bar, text="Delete", command=do_delete).pack(side="left", padx=2)
+        ttk.Button(bar, text="Cleanup", command=tk_do_cleanup).pack(side="left", padx=2)
+        ttk.Button(bar, text="Close", command=bw.destroy).pack(side="right", padx=2)
+        refresh()
+
+    r += 1
+    ttk.Button(fr, text="Manage backups", command=tk_open_backups).grid(row=r, column=0, sticky="w", pady=(12, 0))
+    ttk.Button(fr, text="Cleanup", command=tk_do_cleanup).grid(row=r, column=1, sticky="w", pady=(12, 0))
 
     # Question pages
     for pid, p in W.P.items():
@@ -592,6 +690,7 @@ def run_tk(start=None):
     fr = page("done", "Done", "")
     dres = ttk.Label(fr, text="", justify="left", wraplength=620)
     dres.grid(row=2, column=0, columnspan=3, sticky="w")
+    ttk.Button(fr, text="Cleanup", command=tk_do_cleanup).grid(row=3, column=0, sticky="w", pady=8)
 
     def show(i):
         st["idx"] = i
@@ -710,6 +809,16 @@ def run_tk(start=None):
     build_seq()
     show(1 if start and len(st["seq"]) > 4 else 0)
     poll()
+
+    def on_tk_close():
+        if st.get("cleanup_asked"):
+            root.destroy()
+            return
+        if tk_ask_cleanup():
+            maint.cleanup_temp()
+        st["cleanup_asked"] = True
+        root.destroy()
+    root.protocol("WM_DELETE_WINDOW", on_tk_close)
     root.mainloop()
     return 0
 
@@ -771,14 +880,41 @@ def self_test(argv):
     return 0
 
 
+def first_stage_housekeeping():
+    try:
+        home = os.path.expanduser("~")
+        if IS_WINDOWS:
+            home = os.environ.get("USERPROFILE") or home
+        docs = os.path.join(home, "Documents")
+        desk = launcher.desktop_dir()
+        return maint.archive_old_revisions(VERSION, docs, desk)
+    except Exception as ex:
+        print(f"Could not archive old revisions: {ex}", file=sys.stderr)
+        return []
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--help" in argv or "-h" in argv:
         print(f"{APP_NAME} v{VERSION}")
-        print("usage: kit.py [--self-test] [--headless] [--reinstall|--restore|--backup] [--help]")
+        print("usage: kit.py [--self-test] [--headless] [--cleanup] [--reinstall|--restore|--backup] [--help]")
         return 0
     if "--self-test" in argv:
         return self_test(argv)
+    if "--cleanup" in argv:
+        r = maint.cleanup_temp()
+        print(r["summary"])
+        for e in r["errors"]:
+            print(e)
+        return 0 if not r["errors"] else 1
+    first_stage_housekeeping()
+    if IS_WINDOWS:
+        try:
+            launcher.install_desktop_shortcut(HERE)
+        except Exception as ex:
+            print(f"Could not create the desktop shortcut: {ex}", file=sys.stderr)
+        if not launcher.is_admin():
+            return launcher.relaunch_as_admin(HERE, argv)
     if "--headless" in argv:
         return headless(argv)
     start = None
